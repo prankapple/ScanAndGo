@@ -328,6 +328,7 @@ const $ = (id) => document.getElementById(id);
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let device        = 'wasm';
+let hasF16        = false;   // WebGPU 'shader-f16' support (many Intel/older GPUs lack it)
 let processor     = null;
 let model         = null;
 let loadedKey     = null;      // `${device}:${precision}` of the loaded model
@@ -347,8 +348,8 @@ const stopper     = new InterruptableStoppingCriteria();
 function dtypeFor(dev, prec) {
   if (dev === 'webgpu') {
     return prec === 'full'
-      ? { embed_tokens: 'fp16', vision_encoder: 'fp32', decoder_model_merged: 'fp32' }   // ~1.15 GB
-      : { embed_tokens: 'fp16', vision_encoder: 'fp32', decoder_model_merged: 'q4' };    // ~0.6 GB
+      ? { embed_tokens: hasF16 ? 'fp16' : 'fp32', vision_encoder: 'fp32', decoder_model_merged: 'fp32' }   // ~1.15–1.26 GB
+      : { embed_tokens: hasF16 ? 'fp16' : 'fp32', vision_encoder: 'fp32', decoder_model_merged: 'q4' };    // ~0.6–0.7 GB
   }
   return prec === 'full'
     ? { embed_tokens: 'q8', vision_encoder: 'fp32', decoder_model_merged: 'q8' }         // ~0.6 GB
@@ -362,10 +363,10 @@ async function boot() {
   try {
     if (navigator.gpu) {
       const adapter = await navigator.gpu.requestAdapter();
-      if (adapter) device = 'webgpu';
+      if (adapter) { device = 'webgpu'; hasF16 = adapter.features.has('shader-f16'); }
     }
   } catch { /* stay on wasm */ }
-  $('device-display').textContent = device.toUpperCase();
+  $('device-display').textContent = device === 'webgpu' ? (hasF16 ? 'WEBGPU' : 'WEBGPU (fp32)') : 'WASM';
   setStatus('idle', device === 'webgpu'
     ? 'READY · WebGPU found · drop or click to load a document'
     : 'READY · no WebGPU, using CPU/WASM (slow) · drop or click to load a document');
@@ -552,9 +553,18 @@ async function startOCR() {
   try {
     await ensureModel();
   } catch (e) {
-    finishUI();
-    return showError('Model failed to load: ' + (e?.message || e) +
-      (device === 'webgpu' ? ' · try LITE, or a browser with more GPU memory' : ''));
+    console.error('[model] load failed on', device, e);
+    if (device === 'webgpu' && !stopRequested) {
+      // Fall back to CPU instead of dead-ending.
+      device = 'wasm'; model = null; loadedKey = null;
+      $('device-display').textContent = 'WASM';
+      showToast('WebGPU failed, retrying on CPU');
+      try { await ensureModel(); }
+      catch (e2) { finishUI(); return showError('Model failed to load: ' + (e2?.message || e2)); }
+    } else {
+      finishUI();
+      return showError('Model failed to load: ' + (e?.message || e));
+    }
   }
   if (stopRequested) { finishUI(); return finishStop(); }
 
