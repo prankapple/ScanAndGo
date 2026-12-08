@@ -182,6 +182,8 @@
     #preview-wrap.zoom canvas { max-width: none; }
     #preview-wrap canvas.ocr-active { outline: 2px solid #fff; }
     .info-bar { background: var(--bg-surface); border-top: 1px solid var(--border-soft); padding: 8px 16px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); flex-wrap: wrap; }
+    .view-btn:disabled { opacity: .35; cursor: not-allowed; }
+    .view-btn:hover:not(:disabled) { color: #fff; border-color: #fff; }
     .info-bar b { color: var(--text-secondary); font-weight: 500; }
   </style>
 </head>
@@ -273,7 +275,7 @@
           <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
         </div>
         <div class="drop-title">Drop your document here</div>
-        <p class="drop-hint">or click anywhere to browse · or paste an image</p>
+        <p class="drop-hint">or click to browse · paste · several files = several pages</p>
         <div class="drop-formats">
           <span class="format-chip">PNG</span><span class="format-chip">JPG</span>
           <span class="format-chip">WEBP</span><span class="format-chip">PDF</span>
@@ -293,6 +295,10 @@
         <span class="panel-label">OCR OUTPUT</span>
         <span class="panel-tag" id="output-tag">WAITING</span>
         <div class="panel-actions">
+          <span class="panel-label" style="margin-right:2px">SAVE</span>
+          <button class="view-btn export-btn" onclick="exportAs('txt')"  disabled title="Plain text, pages separated">TXT</button>
+          <button class="view-btn export-btn" onclick="exportAs('epub')" disabled title="E-book, one chapter per page">EPUB</button>
+          <button class="view-btn export-btn" onclick="exportAs('pdf')"  disabled title="Searchable PDF: page images with selectable text">PDF</button>
           <button class="icon-btn" title="Scroll to top" onclick="scrollOutputTop()">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
           </button>
@@ -313,7 +319,7 @@
   </div>
 </div>
 
-<input type="file" id="file-input" style="display:none" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.pdf,application/pdf" onchange="handleFileInput(event)" />
+<input type="file" id="file-input" style="display:none" multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.pdf,application/pdf" onchange="handleFileInput(event)" />
 <div class="toast" id="toast"></div>
 
 <!-- PaddleOCR.js 0.4.2 (Apache-2.0) + OpenCV.js + clipper-lib + js-yaml, bundled inline.
@@ -442,8 +448,7 @@ const $ = (id) => document.getElementById(id);
 let mode          = 'fast';
 let ocr           = null;
 let loadedMode    = null;
-let currentFile   = null;
-let isPDF         = false;
+let currentFiles  = [];
 let pages         = [];      // [{ src: canvas (clean), view: canvas (shown), items: [] }]
 let isRunning     = false;
 let stopRequested = false;
@@ -465,17 +470,17 @@ window.setMode = (m, internal = false) => {
   $('btn-acc').classList.toggle('active', m === 'accurate');
   $('model-display').textContent = MODELS[m].label;
 };
-window.handleFileInput = (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); };
+window.handleFileInput = (e) => { if (e.target.files.length) loadFiles(e.target.files); };
 window.onDragOver  = (e) => { e.preventDefault(); $('drop-zone').classList.add('dragging'); };
 window.onDragLeave = () => { $('drop-zone').classList.remove('dragging'); };
 window.onDrop = (e) => {
   e.preventDefault();
   $('drop-zone').classList.remove('dragging');
-  if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
 };
 document.addEventListener('paste', (e) => {
-  const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/') || f.type === 'application/pdf');
-  if (f) loadFile(f);
+  const fs = [...(e.clipboardData?.files || [])];
+  if (fs.length) loadFiles(fs);
 });
 window.startOCR = startOCR;
 window.stopOCR  = stopOCR;
@@ -488,12 +493,12 @@ window.scrollOutputTop    = () => { $('output-area').scrollTop = 0; };
 window.scrollOutputBottom = () => { const a = $('output-area'); a.scrollTop = a.scrollHeight; };
 
 // ── File loading ──────────────────────────────────────────────────────────────
-function makePage(srcCanvas) {
+function makePage(srcCanvas, meta = {}) {
   const view = document.createElement('canvas');
   view.width = srcCanvas.width; view.height = srcCanvas.height;
   view.getContext('2d').drawImage(srcCanvas, 0, 0);
   $('preview-wrap').appendChild(view);
-  return { src: srcCanvas, view, items: [] };
+  return { src: srcCanvas, view, items: [], ...meta };
 }
 
 function whiteCanvas(w, h) {
@@ -504,47 +509,60 @@ function whiteCanvas(w, h) {
   return [c, ctx];
 }
 
-async function loadFile(file) {
+const isPdfFile = (f) => f.type === 'application/pdf' || (f.name || '').toLowerCase().endsWith('.pdf');
+const isImgFile = (f) => (f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name || '');
+
+// Load one or more files (images and/or PDFs). Every image and every PDF page
+// becomes one page, in the order given.
+async function loadFiles(fileList) {
   if (isRunning) { showToast('Stop the current run first'); return; }
-  currentFile = file;
-  isPDF = file.type === 'application/pdf' || file.name?.toLowerCase().endsWith('.pdf');
+  const files = [...fileList].filter(f => isPdfFile(f) || isImgFile(f));
+  if (!files.length) { showToast('Unsupported file type'); return; }
+  currentFiles = files;
   pages = [];
   const wrap = $('preview-wrap');
   wrap.innerHTML = ''; wrap.classList.add('visible'); wrap.classList.remove('zoom');
   $('drop-zone').style.display = 'none';
   $('zoom-btn').style.display = 'flex';
-  $('input-type-tag').textContent = isPDF ? 'PDF' : ((file.name || 'img.png').split('.').pop() || 'IMG').toUpperCase();
+  $('input-type-tag').textContent = files.length > 1 ? `${files.length} FILES`
+    : isPdfFile(files[0]) ? 'PDF' : ((files[0].name || 'img.png').split('.').pop() || 'IMG').toUpperCase();
   $('start-btn').disabled = true;
   clearOutput();
 
   try {
-    if (isPDF) {
-      $('page-info').style.display = 'flex';
-      const pdf   = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-      const total = pdf.numPages;
-      $('page-count').textContent = total;
-      for (let i = 1; i <= total; i++) {
-        setStatus('running', `RENDERING PAGE ${i} / ${total}…`);
-        const page     = await pdf.getPage(i);
-        const viewport = page.getViewport({ scale: 2.0 });   // ≈144 dpi
-        const [c, ctx] = whiteCanvas(Math.round(viewport.width), Math.round(viewport.height));
-        await page.render({ canvasContext: ctx, viewport }).promise;
-        pages.push(makePage(c));
+    for (const [fi, file] of files.entries()) {
+      const pre = files.length > 1 ? `FILE ${fi + 1}/${files.length} · ` : '';
+      if (isPdfFile(file)) {
+        const pdf   = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+        const total = pdf.numPages;
+        for (let i = 1; i <= total; i++) {
+          setStatus('running', `${pre}RENDERING PAGE ${i} / ${total}…`);
+          const page     = await pdf.getPage(i);
+          const viewport = page.getViewport({ scale: 2.0 });   // ≈144 dpi
+          const [c, ctx] = whiteCanvas(Math.round(viewport.width), Math.round(viewport.height));
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          pages.push(makePage(c, { name: file.name, page: i, pt: 0.5 }));   // 144 dpi → points
+          $('page-count').textContent = pages.length;
+        }
+      } else {
+        setStatus('running', `${pre}LOADING ${file.name || 'image'}…`);
+        const bmp = await createImageBitmap(file).catch(() => { throw new Error(`Cannot decode ${file.name || 'image'}`); });
+        const [c, ctx] = whiteCanvas(bmp.width, bmp.height);
+        ctx.drawImage(bmp, 0, 0);
+        bmp.close?.();
+        pages.push(makePage(c, { name: file.name || 'pasted image', page: 1, pt: 0.75 }));  // 96 dpi → points
       }
-    } else {
-      $('page-info').style.display = 'none';
-      const bmp = await createImageBitmap(file).catch(() => { throw new Error('This browser cannot decode that image'); });
-      const [c, ctx] = whiteCanvas(bmp.width, bmp.height);
-      ctx.drawImage(bmp, 0, 0);
-      bmp.close?.();
-      pages.push(makePage(c));
     }
-    setStatus('idle', `READY · ${file.name || 'pasted image'}`);
+    $('page-count').textContent = pages.length;
+    $('page-info').style.display = pages.length > 1 ? 'flex' : 'none';
+    setStatus('idle', `READY · ${pages.length} page${pages.length > 1 ? 's' : ''} · ${files.map(f => f.name || 'pasted image').join(', ')}`.slice(0, 160));
     $('start-btn').disabled = false;
   } catch (e) {
     setStatus('error', 'LOAD ERROR · ' + e.message);
+    $('start-btn').disabled = !pages.length;
   }
 }
+const loadFile = (f) => loadFiles([f]);
 
 // ── Model loading: custom fetch = download progress + Cache API ──────────────
 async function cachedFetch(url) {
@@ -663,14 +681,14 @@ function addPageSlot(i, total) {
   if (total > 1) {
     const sep = document.createElement('div');
     sep.className = 'page-sep';
-    sep.textContent = `── PAGE ${i + 1} / ${total} ──`;
+    sep.textContent = `── PAGE ${i + 1} / ${total} · ${pages[i].name}${pages[i].name?.toLowerCase().endsWith('.pdf') ? ' p.' + pages[i].page : ''} ──`;
     box.appendChild(sep);
   }
   const el = document.createElement('div');
   el.className = 'page-body waiting';
   el.innerHTML = '<span class="cursor"></span> reading…';
   box.appendChild(el);
-  const r = { items: [], el };
+  const r = { items: [], el, page: pages[i] };
   results.push(r);
   window.scrollOutputBottom();
   return r;
@@ -807,7 +825,7 @@ function finishStop() {
   setStatus('idle', 'STOPPED by user');
   $('output-tag').textContent = 'STOPPED';
   $('output-tag').classList.remove('active');
-  if (currentText()) { $('copy-btn').disabled = false; updateCount(); }
+  if (currentText()) { setExportEnabled(true); updateCount(); }
 }
 
 function finishDone(ms) {
@@ -817,7 +835,7 @@ function finishDone(ms) {
   $('output-tag').textContent = 'DONE';
   $('output-tag').classList.remove('active');
   updateCount();
-  $('copy-btn').disabled = !n;
+  setExportEnabled(!!n);
   showToast('OCR complete');
 }
 
@@ -849,13 +867,13 @@ function clearOutput() {
   $('output-tag').classList.remove('active');
   $('token-display').style.display = 'none';
   $('time-display').style.display = 'none';
-  $('copy-btn').disabled = true;
+  setExportEnabled(false);
   setProgressValue(0);
 }
 
 function clearAll() {
   if (isRunning) stopOCR();
-  currentFile = null; isPDF = false; pages = [];
+  currentFiles = []; pages = [];
   $('drop-zone').style.display = '';
   const v = $('preview-wrap'); v.classList.remove('visible', 'zoom'); v.innerHTML = '';
   $('zoom-btn').style.display = 'none';
@@ -902,8 +920,140 @@ function showToast(msg) {
   _toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
+// ── Export: TXT / EPUB / searchable PDF ──────────────────────────────────────
+const LIBS = {
+  pdflib:  'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js',
+  fontkit: 'https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/dist/fontkit.umd.min.js',
+  jszip:   'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
+  font:    'https://cdn.jsdelivr.net/npm/dejavu-fonts-ttf@2.37.3/ttf/DejaVuSans.ttf',
+};
+const _scripts = {};
+function loadScript(url) {
+  return _scripts[url] ||= new Promise((res, rej) => {
+    const el = document.createElement('script');
+    el.src = url; el.onload = res; el.onerror = () => rej(new Error('Could not load ' + url.split('/npm/')[1]));
+    document.head.appendChild(el);
+  });
+}
+function setExportEnabled(on) {
+  $('copy-btn').disabled = !on;
+  document.querySelectorAll('.export-btn').forEach(b => b.disabled = !on);
+}
+function baseName() {
+  const n = currentFiles[0]?.name || 'ocr';
+  return n.replace(/\.[^.]+$/, '') + (currentFiles.length > 1 ? `-and-${currentFiles.length - 1}-more` : '') + '-ocr';
+}
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  showToast('Saved ' + name);
+}
+const done = () => results.filter(r => r.page);                 // pages that were OCR'd
+const pageText = (r) => itemsToText(r.items);
+const pageLabel = (r, i) => `Page ${i + 1}` + (results.length > 1 && r.page.name ? ` · ${r.page.name}${r.page.name.toLowerCase().endsWith('.pdf') ? ' p.' + r.page.page : ''}` : '');
+
+window.exportAs = async (fmt) => {
+  const rs = done();
+  if (!rs.length) return showToast('Nothing to save yet');
+  const btns = document.querySelectorAll('.export-btn');
+  btns.forEach(b => b.disabled = true);
+  try {
+    if (fmt === 'txt')  download(new Blob([exportTxt(rs)], { type: 'text/plain;charset=utf-8' }), baseName() + '.txt');
+    if (fmt === 'epub') download(await exportEpub(rs), baseName() + '.epub');
+    if (fmt === 'pdf')  download(await exportPdf(rs), baseName() + '.pdf');
+  } catch (e) {
+    console.error(e);
+    showToast('Export failed: ' + (e?.message || e));
+  } finally {
+    btns.forEach(b => b.disabled = false);
+  }
+};
+
+function exportTxt(rs) {
+  if (rs.length === 1) return pageText(rs[0]) + '\n';
+  return rs.map((r, i) => `===== ${pageLabel(r, i)} =====\n\n${pageText(r)}`).join('\n\n\n') + '\n';
+}
+
+const xml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+// Lines → paragraphs: join wrapped lines, undo end-of-line hyphenation.
+function paragraphs(text) {
+  return text.split(/\n{2,}/).map(p => p.split('\n').reduce((acc, line) => {
+    line = line.trim();
+    if (!acc) return line;
+    return /[A-Za-zÀ-ž]-$/.test(acc) && /^[a-zà-ž]/.test(line) ? acc.slice(0, -1) + line : acc + ' ' + line;
+  }, '')).filter(Boolean);
+}
+
+async function exportEpub(rs) {
+  setStatus('running', 'BUILDING EPUB…');
+  await loadScript(LIBS.jszip);
+  const title = xml(baseName().replace(/-ocr$/, ''));
+  const uid = 'urn:uuid:' + (crypto.randomUUID?.() || Date.now());
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  zip.file('META-INF/container.xml', '<?xml version="1.0" encoding="UTF-8"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+  zip.file('OEBPS/style.css', 'body{font-family:serif;line-height:1.5;margin:0 4%}h2{font-size:1em;color:#666;font-weight:normal;border-bottom:1px solid #ccc;padding-bottom:.2em}p{margin:0 0 .8em;text-indent:0}');
+  const items = [], spine = [], nav = [];
+  rs.forEach((r, i) => {
+    const id = `p${String(i + 1).padStart(4, '0')}`;
+    const label = xml(pageLabel(r, i));
+    const body = paragraphs(pageText(r)).map(p => `<p>${xml(p)}</p>`).join('\n') || '<p>(no text detected)</p>';
+    zip.file(`OEBPS/${id}.xhtml`, `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${label}</title><link rel="stylesheet" href="style.css"/></head><body><section epub:type="chapter"><h2>${label}</h2>\n${body}\n</section></body></html>`);
+    items.push(`<item id="${id}" href="${id}.xhtml" media-type="application/xhtml+xml"/>`);
+    spine.push(`<itemref idref="${id}"/>`);
+    nav.push(`<li><a href="${id}.xhtml">${label}</a></li>`);
+  });
+  zip.file('OEBPS/nav.xhtml', `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${title}</title></head><body><nav epub:type="toc" id="toc"><h1>${title}</h1><ol>${nav.join('')}</ol></nav></body></html>`);
+  const modified = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  zip.file('OEBPS/content.opf', `<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">${uid}</dc:identifier><dc:title>${title}</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">${modified}</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="css" href="style.css" media-type="text/css"/>${items.join('')}</manifest><spine>${spine.join('')}</spine></package>`);
+  const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/epub+zip', compression: 'DEFLATE' });
+  setStatus('done', 'EPUB READY');
+  return blob;
+}
+
+let _fontBytes = null;
+async function exportPdf(rs) {
+  setStatus('running', 'BUILDING SEARCHABLE PDF · loading libraries…');
+  await loadScript(LIBS.pdflib);
+  await loadScript(LIBS.fontkit);
+  _fontBytes ||= await (await fetch(LIBS.font)).arrayBuffer();
+  const { PDFDocument } = window.PDFLib;
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(window.fontkit);
+  const font = await doc.embedFont(_fontBytes, { subset: true });
+  doc.setTitle(baseName().replace(/-ocr$/, ''));
+  doc.setProducer('Browser-OCR (PaddleOCR PP-OCRv6)');
+  const safe = (t) => [...t].filter(ch => { try { font.widthOfTextAtSize(ch, 10); return true; } catch { return false; } }).join('');
+
+  for (const [i, r] of rs.entries()) {
+    setStatus('running', `BUILDING SEARCHABLE PDF · page ${i + 1} / ${rs.length}`);
+    const p = r.page, k = p.pt || 0.75;
+    const W = p.src.width * k, H = p.src.height * k;
+    const jpg = await new Promise(res => p.src.toBlob(res, 'image/jpeg', 0.85));
+    const img = await doc.embedJpg(await jpg.arrayBuffer());
+    const page = doc.addPage([W, H]);
+    page.drawImage(img, { x: 0, y: 0, width: W, height: H });
+    // Invisible text layer, one run per detected box, sized to the box.
+    for (const it of r.items) {
+      const text = safe(it.text);
+      if (!text.trim()) continue;
+      const bw = (it.x1 - it.x0) * k, bh = (it.y1 - it.y0) * k;
+      const w1 = font.widthOfTextAtSize(text, 1) || 1;
+      const size = Math.max(1, Math.min(bh * 0.9, bw / w1));
+      page.drawText(text, { x: it.x0 * k, y: H - it.y1 * k + bh * 0.2, size, font, opacity: 0 });
+    }
+    await new Promise(requestAnimationFrame);
+  }
+  const bytes = await doc.save();
+  setStatus('done', `PDF READY · ${rs.length} page${rs.length > 1 ? 's' : ''}`);
+  return new Blob([bytes], { type: 'application/pdf' });
+}
+
 // Test hook (used only by automated checks)
-window.__ocr = { loadFile, startOCR, currentText, itemsToText };
+window.__ocr = { loadFile, loadFiles, startOCR, currentText, itemsToText, exportTxt: () => exportTxt(done()), exportEpub: () => exportEpub(done()), exportPdf: () => exportPdf(done()) };
 </script>
 </body>
 </html>
