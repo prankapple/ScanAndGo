@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Browser OCR – Granite Docling</title>
+  <meta name="description" content="In-browser document OCR. Runs IBM Granite-Docling-258M locally with transformers.js (WebGPU, falls back to WASM). No server." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg-deep:      #000000;
+      --bg-panel:     #050505;
+      --bg-surface:   #0b0b0b;
+      --bg-card:      #111111;
+      --bg-hover:     #1a1a1a;
+      --border:       #2a2a2a;
+      --border-soft:  #161616;
+      --accent:       #ffffff;
+      --accent-glow:  rgba(255,255,255,0.18);
+      --red:          #ff4d4d;
+      --text-primary: #ffffff;
+      --text-secondary:#b3b3b3;
+      --text-muted:   #6b6b6b;
+      --font-mono:    'JetBrains Mono', ui-monospace, monospace;
+      --font-ui:      'Inter', system-ui, sans-serif;
+      --radius:       8px;
+      --radius-lg:    12px;
+    }
+
+    html, body { height: 100%; background: var(--bg-deep); color: var(--text-primary); font-family: var(--font-ui); overflow: hidden; }
+    .app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* ── Header ── */
+    header {
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0 20px; min-height: 52px;
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .logo-area { display: flex; align-items: center; gap: 10px; }
+    .logo-icon {
+      width: 28px; height: 28px; background: #fff; color: #000;
+      border-radius: 6px; display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 0 12px var(--accent-glow);
+    }
+    .logo-text { font-size: 14px; font-weight: 600; letter-spacing: 0.01em; }
+    .logo-text span { color: var(--text-secondary); font-weight: 400; }
+    .header-sep { width: 1px; height: 24px; background: var(--border); }
+
+    .seg-group { display: flex; gap: 4px; background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--radius); padding: 3px; }
+    .seg-btn {
+      padding: 4px 14px; border-radius: 5px; font-family: var(--font-mono);
+      font-size: 11px; font-weight: 500; cursor: pointer; border: none;
+      transition: all 0.18s ease; color: var(--text-muted); background: transparent; letter-spacing: 0.04em;
+    }
+    .seg-btn.active { background: #fff; color: #000; }
+    .seg-btn:hover:not(.active) { color: var(--text-primary); }
+    .seg-btn:disabled { cursor: not-allowed; opacity: .5; }
+
+    .ngram-group { display: flex; align-items: center; gap: 8px; }
+    .ngram-label { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); letter-spacing: 0.06em; }
+    .toggle-wrap { position: relative; width: 36px; height: 20px; }
+    .toggle-wrap input { display: none; }
+    .toggle-track { position: absolute; inset: 0; background: var(--border); border-radius: 10px; cursor: pointer; transition: background 0.2s; }
+    .toggle-track::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; background: var(--text-muted); border-radius: 50%; transition: transform 0.2s, background 0.2s; }
+    .toggle-wrap input:checked + .toggle-track { background: #555; }
+    .toggle-wrap input:checked + .toggle-track::after { transform: translateX(16px); background: #fff; }
+
+    .header-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+    .btn { display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-radius: var(--radius); font-family: var(--font-mono); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; cursor: pointer; border: 1px solid transparent; transition: all 0.18s ease; }
+    .btn-start { background: #fff; color: #000; box-shadow: 0 0 14px var(--accent-glow); }
+    .btn-start:hover:not(:disabled) { box-shadow: 0 0 22px rgba(255,255,255,.35); transform: translateY(-1px); }
+    .btn-start:disabled { opacity: 0.35; cursor: not-allowed; transform: none; box-shadow: none; }
+    .btn-stop { background: #000; color: #fff; border-color: #fff; }
+    .btn-stop:hover:not(:disabled) { background: #1a1a1a; transform: translateY(-1px); }
+    .btn-stop:disabled { opacity: 0.3; cursor: not-allowed; transform: none; }
+    .btn-ghost { background: var(--bg-surface); color: var(--text-secondary); border-color: var(--border); }
+    .btn-ghost:hover:not(:disabled) { color: #fff; border-color: #fff; }
+    .btn-ghost:disabled { opacity: .4; cursor: not-allowed; }
+
+    /* ── Status bar ── */
+    .status-bar { background: var(--bg-panel); border-bottom: 1px solid var(--border-soft); padding: 0 20px; min-height: 28px; display: flex; align-items: center; gap: 12px; flex-shrink: 0; flex-wrap: wrap; }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); transition: background 0.3s; flex-shrink: 0; }
+    .status-dot.running { background: #fff; animation: pulse 1.2s infinite; }
+    .status-dot.done    { background: #fff; }
+    .status-dot.error   { background: var(--red); }
+    @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.35; } }
+    .status-text { font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); letter-spacing: 0.05em; }
+    .status-meta { margin-left: auto; display: flex; gap: 16px; flex-wrap: wrap; }
+    .meta-chip { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
+    .meta-chip span { color: var(--text-primary); }
+
+    /* ── Progress bar ── */
+    .progress-bar-wrap { height: 2px; background: var(--bg-hover); flex-shrink: 0; overflow: hidden; }
+    .progress-bar { height: 100%; background: #fff; width: 0%; transition: width 0.3s ease; box-shadow: 0 0 8px #fff; }
+    .progress-bar.indeterminate { width: 40%; animation: slide 1.4s ease-in-out infinite; }
+    @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(350%); } }
+
+    /* ── Panels ── */
+    .panels { flex: 1; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); overflow: hidden; }
+    .panel  { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+    .panel-left { border-right: 1px solid var(--border); }
+    @media (max-width: 760px) {
+      html, body { overflow: auto; }
+      .app { height: auto; min-height: 100vh; }
+      .panels { grid-template-columns: minmax(0,1fr); }
+      .panel { min-height: 60vh; }
+      .panel-left { border-right: 0; border-bottom: 1px solid var(--border); }
+    }
+
+    .panel-header { background: var(--bg-surface); border-bottom: 1px solid var(--border-soft); padding: 8px 16px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .panel-label { font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; color: var(--text-muted); }
+    .panel-tag { font-family: var(--font-mono); font-size: 9px; padding: 2px 7px; border-radius: 3px; background: var(--bg-deep); border: 1px solid var(--border); color: var(--text-muted); }
+    .panel-tag.active { border-color: #fff; color: #fff; }
+    .panel-actions { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+    .icon-btn { width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 4px; background: transparent; border: 1px solid transparent; cursor: pointer; color: var(--text-muted); transition: all 0.15s; }
+    .icon-btn:hover { background: var(--bg-hover); color: #fff; border-color: var(--border); }
+    .view-btn { font-family: var(--font-mono); font-size: 9px; padding: 3px 8px; border-radius: 3px; background: transparent; border: 1px solid var(--border); color: var(--text-muted); cursor: pointer; letter-spacing: .06em; }
+    .view-btn.active { background: #fff; color: #000; border-color: #fff; }
+
+    /* ── Drop zone ── */
+    .drop-zone {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+      padding: 32px; border: 2px dashed var(--border); margin: 16px; border-radius: var(--radius-lg);
+      cursor: pointer; transition: all 0.2s; text-align: center;
+    }
+    .drop-zone:hover { border-color: #555; }
+    .drop-zone.dragging { border-color: #fff; background: rgba(255,255,255,0.04); }
+    .drop-icon { color: #444; }
+    .drop-title { font-size: 14px; font-weight: 500; color: var(--text-primary); }
+    .drop-hint  { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+    .drop-formats { display: flex; gap: 6px; }
+    .format-chip { font-family: var(--font-mono); font-size: 9px; padding: 2px 8px; border-radius: 3px; background: var(--bg-deep); border: 1px solid var(--border); color: var(--text-secondary); }
+    .drop-note { font-size: 11px; color: var(--text-muted); max-width: 360px; line-height: 1.6; }
+
+    #image-preview { width: 100%; flex: 1; min-height: 0; object-fit: contain; background: #000; display: none; }
+    #image-preview.visible { display: block; }
+
+    #pdf-canvas-wrap { display: none; flex: 1; min-height: 0; flex-direction: column; align-items: center; gap: 10px; overflow-y: auto; padding: 12px; background: #0d0d0d; }
+    #pdf-canvas-wrap.visible { display: flex; }
+    #pdf-canvas-wrap canvas { display: block; width: 100%; max-width: 680px; box-shadow: 0 2px 14px rgba(255,255,255,0.06); border-radius: 2px; outline: 1px solid #222; }
+    #pdf-canvas-wrap canvas.ocr-active { outline: 2px solid #fff; }
+
+    /* ── Output ── */
+    .output-area { flex: 1; overflow-y: auto; padding: 16px 20px; font-family: var(--font-mono); font-size: 12px; line-height: 1.7; color: var(--text-primary); position: relative; }
+    .output-placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-muted); text-align: center; padding: 20px; }
+    .output-placeholder svg { opacity: 0.3; }
+    .output-placeholder p { font-size: 12px; font-family: var(--font-mono); }
+    #ocr-text { white-space: pre-wrap; word-break: break-word; }
+    .page-sep { margin: 14px 0 6px; font-size: 9px; letter-spacing: .1em; color: var(--text-muted); border-bottom: 1px solid var(--border); padding-bottom: 3px; }
+    .page-sep:first-child { margin-top: 0; }
+    .page-body.waiting { color: var(--text-muted); font-size: 11px; }
+    .err { color: var(--red); }
+
+    .cursor { display: inline-block; width: 8px; height: 14px; background: #fff; vertical-align: middle; margin-left: 2px; border-radius: 1px; animation: blink 0.8s step-end infinite; }
+    @keyframes blink { 0%,100% { opacity:1; } 50% { opacity:0; } }
+
+    /* ── Prompt bar ── */
+    .prompt-bar { background: var(--bg-surface); border-top: 1px solid var(--border-soft); padding: 8px 16px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .prompt-label { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+    .prompt-input { flex: 1; min-width: 0; background: var(--bg-deep); border: 1px solid var(--border); border-radius: 5px; padding: 5px 10px; font-family: var(--font-mono); font-size: 11px; color: #fff; outline: none; transition: border-color 0.2s; }
+    .prompt-input:focus { border-color: #fff; }
+
+    button:focus-visible, input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+    /* ── Toast ── */
+    .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(60px); background: #fff; color: #000; border-radius: var(--radius); padding: 8px 20px; font-family: var(--font-mono); font-size: 11px; font-weight: 600; opacity: 0; transition: all 0.3s ease; z-index: 100; white-space: nowrap; }
+    .toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+
+    * { scrollbar-width: thin; scrollbar-color: #333 transparent; }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  </style>
+</head>
+<body>
+<div class="app">
+
+  <header>
+    <div class="logo-area">
+      <div class="logo-icon">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+      </div>
+      <span class="logo-text">Browser-OCR <span>· local</span></span>
+    </div>
+    <div class="header-sep"></div>
+
+    <div class="seg-group" role="group" aria-label="Inference mode" title="Long: image tiling (more detail, slower). Base: single global view (faster).">
+      <button class="seg-btn active" id="btn-long" onclick="setMode('long')">Long</button>
+      <button class="seg-btn"        id="btn-base" onclick="setMode('base')">Base</button>
+    </div>
+    <div class="seg-group" role="group" aria-label="Weights" title="Full: fp32 decoder (~1.2 GB, best quality). Lite: 4/8-bit (~0.3–0.6 GB, faster download, may loop more).">
+      <button class="seg-btn"        id="btn-full" onclick="setPrecision('full')">Full</button>
+      <button class="seg-btn active" id="btn-lite" onclick="setPrecision('lite')">Lite</button>
+    </div>
+    <div class="header-sep"></div>
+    <div class="ngram-group" title="Block repeated 35-token sequences (stops runaway loops)">
+      <span class="ngram-label">NGRAM</span>
+      <label class="toggle-wrap">
+        <input type="checkbox" id="ngram-toggle" checked />
+        <div class="toggle-track"></div>
+      </label>
+    </div>
+
+    <div class="header-actions">
+      <button class="btn btn-ghost" onclick="clearAll()">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.51"/></svg>
+        RESET
+      </button>
+      <button class="btn btn-ghost" id="copy-btn" onclick="copyText()" disabled>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        COPY
+      </button>
+      <button class="btn btn-start" id="start-btn" onclick="startOCR()" disabled>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        START
+      </button>
+      <button class="btn btn-stop" id="stop-btn" onclick="stopOCR()" disabled>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"/></svg>
+        STOP
+      </button>
+    </div>
+  </header>
+
+  <div class="status-bar">
+    <div class="status-dot" id="status-dot"></div>
+    <span class="status-text" id="status-text">LOADING LIBRARIES…</span>
+    <div class="status-meta">
+      <span class="meta-chip">MODEL <span>granite-docling-258M</span></span>
+      <span class="meta-chip">DEVICE <span id="device-display">…</span></span>
+      <span class="meta-chip">MODE <span id="mode-display">LONG</span></span>
+      <span class="meta-chip" id="page-info" style="display:none">PAGES <span id="page-count">1</span></span>
+      <span class="meta-chip" id="token-display" style="display:none"><span id="char-count">0</span> chars</span>
+    </div>
+  </div>
+
+  <div class="progress-bar-wrap"><div class="progress-bar" id="progress-bar"></div></div>
+
+  <div class="panels">
+    <div class="panel panel-left">
+      <div class="panel-header">
+        <span class="panel-label">INPUT</span>
+        <span class="panel-tag active" id="input-type-tag">EMPTY</span>
+        <div class="panel-actions">
+          <button class="icon-btn" title="Upload file" onclick="document.getElementById('file-input').click()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </button>
+          <button class="icon-btn" title="Toggle zoom" id="zoom-btn" onclick="toggleZoom()" style="display:none">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="drop-zone" id="drop-zone"
+           onclick="document.getElementById('file-input').click()"
+           ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event)">
+        <div class="drop-icon">
+          <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        </div>
+        <div class="drop-title">Drop your document here</div>
+        <p class="drop-hint">or click anywhere to browse</p>
+        <div class="drop-formats">
+          <span class="format-chip">PNG</span><span class="format-chip">JPG</span>
+          <span class="format-chip">WEBP</span><span class="format-chip">PDF</span>
+        </div>
+        <p class="drop-note">Everything runs on this device. The model (~0.3–0.6 GB Lite by default, ~1.2 GB Full) downloads once on the first START and is cached by the browser.</p>
+      </div>
+
+      <img id="image-preview" alt="Document preview" />
+      <div id="pdf-canvas-wrap"></div>
+
+      <div class="prompt-bar">
+        <span class="prompt-label">PROMPT</span>
+        <input class="prompt-input" id="prompt-input" list="prompt-presets" value="Convert this page to docling." placeholder="Convert this page to docling." />
+        <datalist id="prompt-presets">
+          <option value="Convert this page to docling."></option>
+          <option value="Convert this table to OTSL."></option>
+          <option value="Convert chart to OTSL."></option>
+          <option value="Convert code to text."></option>
+          <option value="Convert formula to LaTeX."></option>
+        </datalist>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-label">OCR OUTPUT</span>
+        <span class="panel-tag" id="output-tag">WAITING</span>
+        <div class="panel-actions">
+          <button class="view-btn active" id="view-md"  onclick="setView('md')"  title="Markdown converted from DocTags">MD</button>
+          <button class="view-btn"        id="view-raw" onclick="setView('raw')" title="Raw DocTags from the model">RAW</button>
+          <button class="icon-btn" title="Scroll to top" onclick="scrollOutputTop()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
+          </button>
+          <button class="icon-btn" title="Scroll to bottom" onclick="scrollOutputBottom()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="7 13 12 18 17 13"/><polyline points="7 6 12 11 17 6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="output-area" id="output-area">
+        <div class="output-placeholder" id="output-placeholder">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>
+          <p>OCR output will appear here</p>
+          <p style="color:#444;font-size:10px">Load a document and press START</p>
+        </div>
+        <div id="ocr-text"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="file-input" style="display:none" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.pdf,application/pdf" onchange="handleFileInput(event)" />
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import {
+  env, AutoProcessor, AutoModelForVision2Seq, RawImage, TextStreamer, InterruptableStoppingCriteria,
+} from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5";
+import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs";
+pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs";
+
+const MODEL_ID = "onnx-community/granite-docling-258M-ONNX";
+const $ = (id) => document.getElementById(id);
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let device        = 'wasm';
+let processor     = null;
+let model         = null;
+let loadedKey     = null;      // `${device}:${precision}` of the loaded model
+let currentMode   = 'long';
+let precision     = 'lite';
+let currentFile   = null;
+let isPDF         = false;
+let pageCanvases  = [];        // rendered PDF pages
+let imageCanvas   = null;      // single image on white background
+let isRunning     = false;
+let stopRequested = false;
+let viewMode      = 'md';
+let results       = [];        // [{raw, el}] per page
+const stopper     = new InterruptableStoppingCriteria();
+
+// dtype per component, per device + precision
+function dtypeFor(dev, prec) {
+  if (dev === 'webgpu') {
+    return prec === 'full'
+      ? { embed_tokens: 'fp16', vision_encoder: 'fp32', decoder_model_merged: 'fp32' }   // ~1.15 GB
+      : { embed_tokens: 'fp16', vision_encoder: 'fp32', decoder_model_merged: 'q4' };    // ~0.6 GB
+  }
+  return prec === 'full'
+    ? { embed_tokens: 'q8', vision_encoder: 'fp32', decoder_model_merged: 'q8' }         // ~0.6 GB
+    : { embed_tokens: 'q8', vision_encoder: 'q8',   decoder_model_merged: 'q8' };        // ~0.32 GB
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+async function boot() {
+  env.allowLocalModels = false;
+  try { await caches.open('transformers-cache'); } catch { env.useBrowserCache = false; }
+  try {
+    if (navigator.gpu) {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (adapter) device = 'webgpu';
+    }
+  } catch { /* stay on wasm */ }
+  $('device-display').textContent = device.toUpperCase();
+  setStatus('idle', device === 'webgpu'
+    ? 'READY · WebGPU found · drop or click to load a document'
+    : 'READY · no WebGPU, using CPU/WASM (slow) · drop or click to load a document');
+}
+boot();
+
+// ── Global handlers ───────────────────────────────────────────────────────────
+window.setMode = (m) => {
+  currentMode = m;
+  $('btn-long').classList.toggle('active', m === 'long');
+  $('btn-base').classList.toggle('active', m === 'base');
+  $('mode-display').textContent = m.toUpperCase();
+};
+window.setPrecision = (p) => {
+  if (isRunning) return;
+  precision = p;
+  $('btn-full').classList.toggle('active', p === 'full');
+  $('btn-lite').classList.toggle('active', p === 'lite');
+};
+window.setView = (v) => {
+  viewMode = v;
+  $('view-md').classList.toggle('active', v === 'md');
+  $('view-raw').classList.toggle('active', v === 'raw');
+  results.forEach(r => paint(r));
+};
+window.handleFileInput = (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); };
+window.onDragOver  = (e) => { e.preventDefault(); $('drop-zone').classList.add('dragging'); };
+window.onDragLeave = () => { $('drop-zone').classList.remove('dragging'); };
+window.onDrop = (e) => {
+  e.preventDefault();
+  $('drop-zone').classList.remove('dragging');
+  if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+};
+window.startOCR = startOCR;
+window.stopOCR  = stopOCR;
+window.clearAll = clearAll;
+window.copyText = copyText;
+let zoomedOut = false;
+window.toggleZoom = () => {
+  zoomedOut = !zoomedOut;
+  $('image-preview').style.objectFit = zoomedOut ? 'cover' : 'contain';
+};
+window.scrollOutputTop    = () => { $('output-area').scrollTop = 0; };
+window.scrollOutputBottom = () => { const a = $('output-area'); a.scrollTop = a.scrollHeight; };
+
+// ── File loading ──────────────────────────────────────────────────────────────
+async function loadFile(file) {
+  if (isRunning) { showToast('Stop the current run first'); return; }
+  currentFile = file;
+  isPDF = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  pageCanvases = []; imageCanvas = null;
+
+  $('drop-zone').style.display = 'none';
+  $('image-preview').classList.remove('visible');
+  $('pdf-canvas-wrap').classList.remove('visible');
+  $('zoom-btn').style.display = isPDF ? 'none' : 'flex';
+  $('input-type-tag').textContent = isPDF ? 'PDF' : (file.name.split('.').pop() || 'IMG').toUpperCase();
+  $('start-btn').disabled = true;
+  clearOutput();
+
+  try {
+    if (isPDF) {
+      const wrap = $('pdf-canvas-wrap');
+      wrap.innerHTML = '<div style="color:#fff;font-family:var(--font-mono);font-size:11px;padding:20px">Rendering PDF…</div>';
+      wrap.classList.add('visible');
+      $('page-info').style.display = 'flex';
+      const pdf   = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+      const total = pdf.numPages;
+      $('page-count').textContent = total;
+      wrap.innerHTML = '';
+      for (let i = 1; i <= total; i++) {
+        setStatus('running', `RENDERING PAGE ${i} / ${total}…`);
+        const page     = await pdf.getPage(i);
+        const viewport = page.getViewport({ scale: 2.0 });   // ≈144 dpi
+        const canvas   = document.createElement('canvas');
+        canvas.width   = Math.round(viewport.width);
+        canvas.height  = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        wrap.appendChild(canvas);
+        pageCanvases.push(canvas);
+      }
+    } else {
+      const dataUrl = await new Promise((res, rej) => {
+        const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file);
+      });
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('This browser cannot decode that image')); img.src = dataUrl; });
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0);
+      imageCanvas = c;
+      $('image-preview').src = dataUrl;
+      $('image-preview').classList.add('visible');
+      $('page-info').style.display = 'none';
+    }
+    setStatus('idle', `READY · ${file.name}`);
+    $('start-btn').disabled = false;
+  } catch (e) {
+    setStatus('error', 'LOAD ERROR · ' + e.message);
+  }
+}
+
+// ── Model loading (lazy, cached by the browser after first download) ─────────
+async function ensureModel() {
+  const key = `${device}:${precision}`;
+  if (model && loadedKey === key) return;
+  if (model) { try { await model.dispose(); } catch {} model = null; }
+
+  const files = new Map();
+  const onProgress = (p) => {
+    if (p.status === 'progress' && p.total) {
+      files.set(p.file, { loaded: p.loaded, total: p.total });
+      let l = 0, t = 0; files.forEach(f => { l += f.loaded; t += f.total; });
+      setProgressValue(Math.round((l / t) * 100));
+      setStatus('running', `DOWNLOADING MODEL · ${(l / 1e6).toFixed(0)} / ${(t / 1e6).toFixed(0)} MB`);
+    } else if (p.status === 'initiate') {
+      setStatus('running', `FETCHING ${p.file}…`);
+    }
+  };
+
+  setStatus('running', 'LOADING MODEL…');
+  processor = processor || await AutoProcessor.from_pretrained(MODEL_ID);
+  model = await AutoModelForVision2Seq.from_pretrained(MODEL_ID, {
+    dtype: dtypeFor(device, precision),
+    device,
+    progress_callback: onProgress,
+  });
+  loadedKey = key;
+  setStatus('running', 'MODEL READY · compiling on first page…');
+}
+
+// ── OCR entry ─────────────────────────────────────────────────────────────────
+async function startOCR() {
+  if (!currentFile || isRunning) return;
+  isRunning = true;
+  stopRequested = false;
+  stopper.reset();
+
+  clearOutput();
+  $('output-placeholder').style.display = 'none';
+  $('output-tag').textContent = 'RUNNING';
+  $('output-tag').classList.add('active');
+  $('start-btn').disabled = true;
+  $('stop-btn').disabled  = false;
+  $('btn-full').disabled = $('btn-lite').disabled = true;
+  setProgressIndeterminate(true);
+
+  try {
+    await ensureModel();
+  } catch (e) {
+    finishUI();
+    return showError('Model failed to load: ' + (e?.message || e) +
+      (device === 'webgpu' ? ' · try LITE, or a browser with more GPU memory' : ''));
+  }
+  if (stopRequested) { finishUI(); return finishStop(); }
+
+  const prompt = $('prompt-input').value.trim() || 'Convert this page to docling.';
+  const split  = currentMode === 'long';
+  const pages  = isPDF ? pageCanvases : [imageCanvas];
+  const total  = pages.length;
+
+  try {
+    for (let i = 0; i < total; i++) {
+      if (stopRequested) return finishStop();
+      setStatus('running', total > 1 ? `OCR · PAGE ${i + 1} / ${total}` : 'OCR · running on ' + device.toUpperCase());
+      if (total > 1) setProgressValue(Math.round((i / total) * 100)); else setProgressIndeterminate(true);
+      pageCanvases.forEach((c, j) => c.classList.toggle('ocr-active', j === i));
+      if (isPDF) pages[i].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+
+      const r = addPageSlot(i, total);
+      try {
+        await ocrPage(pages[i], prompt, split, r);
+      } catch (err) {
+        if (stopRequested) return finishStop();
+        r.el.innerHTML = '';
+        const s = document.createElement('span'); s.className = 'err';
+        s.textContent = `Page ${i + 1} error: ${err?.message || err}`;
+        r.el.appendChild(s);
+        continue;
+      }
+      if (stopRequested) return finishStop();
+      if (!clean(r.raw).trim()) { r.el.classList.add('waiting'); r.el.textContent = '(no text detected)'; }
+    }
+    finishDone();
+  } finally {
+    pageCanvases.forEach(c => c.classList.remove('ocr-active'));
+    finishUI();
+  }
+}
+
+function addPageSlot(i, total) {
+  const box = $('ocr-text');
+  if (total > 1) {
+    const sep = document.createElement('div');
+    sep.className = 'page-sep';
+    sep.textContent = `── PAGE ${i + 1} / ${total} ──`;
+    box.appendChild(sep);
+  }
+  const el = document.createElement('div');
+  el.className = 'page-body waiting';
+  el.innerHTML = '<span class="cursor"></span> encoding image…';
+  box.appendChild(el);
+  const r = { raw: '', el };
+  results.push(r);
+  window.scrollOutputBottom();
+  return r;
+}
+
+async function ocrPage(canvas, prompt, split, r) {
+  const image = (await RawImage.fromCanvas(canvas)).rgb();
+  const messages = [{ role: 'user', content: [{ type: 'image' }, { type: 'text', text: prompt }] }];
+  const text   = processor.apply_chat_template(messages, { add_generation_prompt: true });
+  const inputs = await processor(text, [image], { do_image_splitting: split });
+
+  let pending = false;
+  const streamer = new TextStreamer(processor.tokenizer, {
+    skip_prompt: true,
+    skip_special_tokens: false,
+    callback_function: (t) => {
+      r.raw += t;
+      if (!pending) {
+        pending = true;
+        requestAnimationFrame(() => { pending = false; paint(r, true); updateCount(); });
+      }
+    },
+  });
+
+  await model.generate({
+    ...inputs,
+    max_new_tokens: 4096,
+    do_sample: false,
+    repetition_penalty: 1.0,
+    ...($('ngram-toggle').checked ? { no_repeat_ngram_size: 35 } : {}),
+    streamer,
+    stopping_criteria: stopper,
+  });
+  paint(r, false);
+  updateCount();
+}
+
+// ── Rendering ─────────────────────────────────────────────────────────────────
+function paint(r, streaming = false) {
+  const out = viewMode === 'raw' ? clean(r.raw) : doctagsToMarkdown(r.raw);
+  if (!out && streaming) return;
+  r.el.classList.remove('waiting');
+  r.el.textContent = out;
+  if (streaming) {
+    const c = document.createElement('span'); c.className = 'cursor'; r.el.appendChild(c);
+    const a = $('output-area');
+    if (a.scrollHeight - a.scrollTop - a.clientHeight < 120) a.scrollTop = a.scrollHeight;
+  }
+}
+
+function currentText() {
+  return results.map(r => viewMode === 'raw' ? clean(r.raw) : doctagsToMarkdown(r.raw)).join('\n\n');
+}
+function updateCount() {
+  const n = currentText().length;
+  $('char-count').textContent = n.toLocaleString();
+  $('token-display').style.display = 'flex';
+}
+
+// ── DocTags → Markdown ────────────────────────────────────────────────────────
+function clean(s) {
+  return s.replace(/<end_of_utterance>|<\|end_of_text\|>|<\|im_end\|>/g, '').trim();
+}
+
+function otslToMarkdown(s) {
+  const caption = (s.match(/<caption>([\s\S]*?)<\/caption>/) || [])[1];
+  s = s.replace(/<caption>[\s\S]*?<\/caption>/g, '').replace(/<loc_\d+>/g, '');
+  const rows = [];
+  for (const line of s.split('<nl>')) {
+    const cells = [];
+    const re = /<(fcel|ecel|ched|rhed|srow|lcel|ucel|xcel)>([^<]*)/g;
+    let m;
+    while ((m = re.exec(line))) {
+      const v = ['lcel', 'ucel', 'xcel', 'ecel'].includes(m[1]) ? '' : m[2].trim();
+      cells.push(v.replace(/\|/g, '\\|'));
+    }
+    if (cells.length) rows.push(cells);
+  }
+  if (!rows.length) return '';
+  const w = Math.max(...rows.map(r => r.length));
+  rows.forEach(r => { while (r.length < w) r.push(''); });
+  const md = [
+    '| ' + rows[0].join(' | ') + ' |',
+    '| ' + rows[0].map(() => '---').join(' | ') + ' |',
+    ...rows.slice(1).map(r => '| ' + r.join(' | ') + ' |'),
+  ].join('\n');
+  return (caption ? `*${caption.replace(/<[^>]+>/g, '').trim()}*\n\n` : '') + md;
+}
+
+function renderElement(tag, inner) {
+  const txt = () => inner.replace(/<loc_\d+>/g, '').replace(/<[^>]+>/g, '').trim();
+  let m;
+  if ((m = tag.match(/^section_header_level_(\d)$/))) return '#'.repeat(Math.min(6, +m[1] + 1)) + ' ' + txt();
+  switch (tag) {
+    case 'title':        return '# ' + txt();
+    case 'text':
+    case 'paragraph':    return txt();
+    case 'caption':      return '*' + txt() + '*';
+    case 'footnote':     return '> ' + txt();
+    case 'page_header':
+    case 'page_footer':  return '';                             // drop running headers/footers
+    case 'formula':      return '$$\n' + txt() + '\n$$';
+    case 'list_item':    return '- ' + txt();
+    case 'code': {
+      const lang = (inner.match(/<_([^>]+)_>/) || [])[1] || '';
+      const body = inner.replace(/<loc_\d+>/g, '').replace(/<_[^>]+_>/g, '').replace(/<\/?[a-z_]+>/g, '').replace(/^\n+|\n+$/g, '');
+      return '```' + (lang.toLowerCase() === 'unknown' ? '' : lang.toLowerCase()) + '\n' + body + '\n```';
+    }
+    case 'otsl':         return otslToMarkdown(inner);
+    case 'ordered_list':
+    case 'unordered_list': {
+      const items = [...inner.matchAll(/<list_item>([\s\S]*?)<\/list_item>/g)]
+        .map(x => x[1].replace(/<loc_\d+>/g, '').replace(/<[^>]+>/g, '').trim());
+      return items.map((t, i) => (tag === 'ordered_list' ? `${i + 1}. ` : '- ') + t).join('\n');
+    }
+    case 'picture':
+    case 'chart': {
+      if (inner.includes('<otsl>') || /<(fcel|ched|nl)>/.test(inner)) return otslToMarkdown(inner.replace(/<\/?otsl>/g, ''));
+      const cap = (inner.match(/<caption>([\s\S]*?)<\/caption>/) || [])[1];
+      return `![${tag}]` + (cap ? `\n*${cap.replace(/<[^>]+>/g, '').trim()}*` : '');
+    }
+    default:
+      return blocksToMarkdown(inner) || txt();
+  }
+}
+
+function blocksToMarkdown(s) {
+  const out = [];
+  const re = /<([a-z_0-9]+)>([\s\S]*?)<\/\1>/g;
+  let m, last = 0;
+  while ((m = re.exec(s))) {
+    const between = s.slice(last, m.index).replace(/<[^>]+>/g, '').trim();
+    if (between) out.push(between);
+    const md = renderElement(m[1], m[2]);
+    if (md) out.push(md);
+    last = re.lastIndex;
+  }
+  // Trailing, still-streaming element: show its text so far
+  const tail = s.slice(last);
+  if (tail.trim()) {
+    const open = tail.match(/<([a-z_0-9]+)>/);
+    if (open && /^(otsl|picture|chart)$/.test(open[1])) {
+      const partial = otslToMarkdown(tail.replace(/<\/?(otsl|picture|chart)>/g, ''));
+      if (partial) out.push(partial);
+    } else {
+      const t = tail.replace(/<loc_\d+>/g, '').replace(/<_[^>]+_>/g, '').replace(/<[^>]*>?/g, '').trim();
+      if (t) out.push(t);
+    }
+  }
+  return out.join('\n\n');
+}
+
+function doctagsToMarkdown(raw) {
+  let s = clean(raw).replace(/<\/?doctag>/g, '');
+  if (!/<[a-z_]+>/.test(s)) return s.replace(/<loc_\d+>/g, '').trim();   // plain-text answer
+  return blocksToMarkdown(s);
+}
+window.doctagsToMarkdown = doctagsToMarkdown;
+
+// ── Stop / done / error ───────────────────────────────────────────────────────
+function stopOCR() {
+  if (!isRunning) return;
+  stopRequested = true;
+  stopper.interrupt();
+  setStatus('running', 'STOPPING…');
+}
+
+function finishUI() {
+  isRunning = false;
+  $('start-btn').disabled = !currentFile;
+  $('stop-btn').disabled  = true;
+  $('btn-full').disabled = $('btn-lite').disabled = false;
+}
+
+function finishStop() {
+  $('ocr-text').querySelectorAll('.cursor').forEach(c => c.remove());
+  results.forEach(r => { if (r.raw) paint(r); else if (r.el.classList.contains('waiting')) r.el.textContent = '(stopped)'; });
+  setProgressIndeterminate(false);
+  setStatus('idle', 'STOPPED by user');
+  $('output-tag').textContent = 'STOPPED';
+  $('output-tag').classList.remove('active');
+  if (results.some(r => r.raw)) { $('copy-btn').disabled = false; updateCount(); }
+}
+
+function finishDone() {
+  const n = currentText().length;
+  setProgressValue(100);
+  setStatus('done', `DONE · ${n.toLocaleString()} chars`);
+  $('output-tag').textContent = 'DONE';
+  $('output-tag').classList.remove('active');
+  updateCount();
+  $('copy-btn').disabled = false;
+  showToast('OCR complete');
+}
+
+function showError(msg) {
+  const box = $('ocr-text');
+  box.innerHTML = '';
+  const s = document.createElement('span'); s.className = 'err'; s.textContent = 'ERROR: ' + msg;
+  box.appendChild(s);
+  $('output-placeholder').style.display = 'none';
+  setProgressIndeterminate(false);
+  setStatus('error', 'ERROR · ' + msg);
+  $('output-tag').textContent = 'ERROR';
+  $('output-tag').classList.remove('active');
+}
+
+// ── Utilities ─────────────────────────────────────────────────────────────────
+function clearOutput() {
+  $('ocr-text').innerHTML = '';
+  results = [];
+  $('output-placeholder').style.display = 'flex';
+  $('output-tag').textContent = 'WAITING';
+  $('output-tag').classList.remove('active');
+  $('token-display').style.display = 'none';
+  $('copy-btn').disabled = true;
+  setProgressValue(0);
+}
+
+function clearAll() {
+  if (isRunning) stopOCR();
+  currentFile = null; isPDF = false; pageCanvases = []; imageCanvas = null;
+  $('drop-zone').style.display = '';
+  const p = $('image-preview'); p.classList.remove('visible'); p.removeAttribute('src');
+  const v = $('pdf-canvas-wrap'); v.classList.remove('visible'); v.innerHTML = '';
+  $('zoom-btn').style.display = 'none';
+  $('input-type-tag').textContent = 'EMPTY';
+  $('start-btn').disabled = true;
+  $('page-info').style.display = 'none';
+  $('file-input').value = '';
+  clearOutput();
+  setStatus('idle', 'IDLE · drop or click to load a document');
+}
+
+function copyText() {
+  const t = currentText();
+  const ok = () => showToast('Copied to clipboard');
+  try {
+    navigator.clipboard.writeText(t).then(ok, () => fallbackCopy(t) && ok());
+  } catch { fallbackCopy(t) && ok(); }
+}
+function fallbackCopy(t) {
+  const ta = document.createElement('textarea');
+  ta.value = t; document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch {}
+  ta.remove(); if (!ok) showToast('Copy blocked by browser'); return ok;
+}
+
+function setStatus(type, msg) {
+  $('status-dot').className = 'status-dot ' + type;
+  $('status-text').textContent = msg;
+}
+function setProgressIndeterminate(on) {
+  const bar = $('progress-bar');
+  bar.className = 'progress-bar' + (on ? ' indeterminate' : '');
+  bar.style.width = on ? '' : '0%';
+}
+function setProgressValue(v) {
+  const bar = $('progress-bar');
+  bar.className = 'progress-bar';
+  bar.style.width = v + '%';
+}
+let _toastTimer = null;
+function showToast(msg) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+</script>
+</body>
+</html>
