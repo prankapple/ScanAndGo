@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Browser OCR – PaddleOCR</title>
-  <meta name="description" content="Fast in-browser OCR. Runs PaddleOCR PP-OCRv6 locally with ONNX Runtime Web (WASM). No server, no GPU needed." />
+  <meta name="description" content="Fast in-browser OCR. Runs a Romanian fine-tuned PaddleOCR PP-OCRv6 (Prankapple/ocr-ro) locally with ONNX Runtime Web (WASM). No server, no GPU needed." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
@@ -199,8 +199,9 @@
     </div>
     <div class="header-sep"></div>
 
-    <div class="seg-group" role="group" aria-label="Model" title="Fast: PP-OCRv6 tiny. Accurate: PP-OCRv6 small (bigger download, better on small or messy text).">
-      <button class="seg-btn active" id="btn-fast" onclick="setMode('fast')">Fast</button>
+    <div class="seg-group" role="group" aria-label="Model" title="Romanian: fine-tuned PP-OCRv6 recognizer for Romanian diacritics (ă â î ș ț). Fast: PP-OCRv6 tiny. Accurate: PP-OCRv6 small.">
+      <button class="seg-btn active" id="btn-ro"   onclick="setMode('ro')">Romanian</button>
+      <button class="seg-btn"        id="btn-fast" onclick="setMode('fast')">Fast</button>
       <button class="seg-btn"        id="btn-acc"  onclick="setMode('accurate')">Accurate</button>
     </div>
     <div class="header-sep"></div>
@@ -243,7 +244,7 @@
     <div class="status-dot" id="status-dot"></div>
     <span class="status-text" id="status-text">LOADING…</span>
     <div class="status-meta">
-      <span class="meta-chip">MODEL <span id="model-display">PP-OCRv6 tiny</span></span>
+      <span class="meta-chip">MODEL <span id="model-display">OCR-RO · Romanian</span></span>
       <span class="meta-chip">DEVICE <span id="device-display">CPU</span></span>
       <span class="meta-chip" id="page-info" style="display:none">PAGES <span id="page-count">1</span></span>
       <span class="meta-chip" id="time-display" style="display:none">TIME <span id="time-val">0</span></span>
@@ -280,7 +281,7 @@
           <span class="format-chip">PNG</span><span class="format-chip">JPG</span>
           <span class="format-chip">WEBP</span><span class="format-chip">PDF</span>
         </div>
-        <p class="drop-note">Everything runs on this device, on the CPU. The model is small (about 10–30 MB), downloads once on the first START and is cached.</p>
+        <p class="drop-note">Everything runs on this device, on the CPU. The Romanian model (about 77 MB recognizer + the small detector) downloads once on the first START and is cached.</p>
       </div>
 
       <div id="preview-wrap"></div>
@@ -437,7 +438,11 @@ import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build
 pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs";
 
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.3/dist/";
+const RO_BASE = "https://huggingface.co/Prankapple/ocr-ro/resolve/main/";
 const MODELS = {
+  // Romanian fine-tune (Prankapple/ocr-ro): fine-tuned PP-OCRv6 medium recognizer + official small detector.
+  // (The repo README also lists a fine-tuned detector, but those files are not published yet.)
+  ro:       { det: 'PP-OCRv6_small_det', rec: 'PP-OCRv6_medium_rec', recUrl: RO_BASE + 'PP-OCRv6_medium_rec_onnx_infer.tar', label: 'OCR-RO · Romanian' },
   fast:     { det: 'PP-OCRv6_tiny_det',  rec: 'PP-OCRv6_tiny_rec',  label: 'PP-OCRv6 tiny'  },
   accurate: { det: 'PP-OCRv6_small_det', rec: 'PP-OCRv6_small_rec', label: 'PP-OCRv6 small' },
 };
@@ -445,7 +450,7 @@ const CACHE_NAME = 'browser-ocr-models-v1';
 const $ = (id) => document.getElementById(id);
 
 // ── State ─────────────────────────────────────────────────────────────────────
-let mode          = 'fast';
+let mode          = 'ro';
 let ocr           = null;
 let loadedMode    = null;
 let currentFiles  = [];
@@ -466,6 +471,7 @@ if (location.protocol === 'file:') {
 window.setMode = (m, internal = false) => {
   if (isRunning && !internal) return;
   mode = m;
+  $('btn-ro').classList.toggle('active', m === 'ro');
   $('btn-fast').classList.toggle('active', m === 'fast');
   $('btn-acc').classList.toggle('active', m === 'accurate');
   $('model-display').textContent = MODELS[m].label;
@@ -608,6 +614,8 @@ async function ensureModel(force = false) {
   ocr = await window.PaddleOCR.create({
     textDetectionModelName: MODELS[mode].det,
     textRecognitionModelName: MODELS[mode].rec,
+    ...(MODELS[mode].detUrl ? { textDetectionModelAsset: { url: MODELS[mode].detUrl } } : {}),
+    ...(MODELS[mode].recUrl ? { textRecognitionModelAsset: { url: MODELS[mode].recUrl } } : {}),
     ortOptions: { backend: 'wasm', wasmPaths: ORT_CDN, numThreads: threads, proxy: false },
     fetch: cachedFetch,
   });
@@ -725,7 +733,8 @@ function downscale(src, maxSide) {
 }
 async function ocrWithFallback(src) {
   const attempts = [[mode, 0]];
-  if (mode !== 'accurate') attempts.push(['accurate', 0]);
+  if (mode === 'ro') attempts.push(['ro', 1600]);
+  else if (mode !== 'accurate') attempts.push(['accurate', 0]);
   attempts.push(['accurate', 1600]);
   let lastErr;
   for (let a = 0; a < attempts.length; a++) {
